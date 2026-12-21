@@ -57,13 +57,12 @@ struct optionsStruct
 class options
 {
 public:
-	// Original does ~120 updates per second.
+	// Original does ~120 updates per second. Timers are expressed in
+	// milliseconds and are only evaluated once per update, so a 60 Hz update
+	// clock rounds a 25 ms timer up to 33 ms and stalls plunger pullback.
+	// Rendering is paced from the display refresh separately from this rate.
 	static constexpr int MaxUps = 360, MaxFps = MaxUps, MinUps = 60, MinFps = MinUps,
-#ifdef __EMSCRIPTEN__
-	                     DefUps = 60, DefFps = 60; // the game is choppy on emscripten at 120ups, but 60 seems fine.
-#else
 	                     DefUps = 120, DefFps = 60;
-#endif
 	static optionsStruct Options;
 
 	static void init();

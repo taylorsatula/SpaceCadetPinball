@@ -27,7 +27,10 @@ TPlunger::TPlunger(TPinballTable* table, int groupIndex) : TCollisionComponent(t
 	MaxPullback = 100;
 	Elasticity = 0.5f;
 	Smoothness = 0.5f;
-	PullbackIncrement = static_cast<int>(100.0 / (ListBitmap->GetCount() * 8.0));
+	// Pull back over eight animation steps worth of timer ticks. Integer
+	// truncation used to make this 1 per tick for an 8 frame plunger, which
+	// stretched a 64 tick pullback to 100 ticks.
+	PullbackIncrement = 100.0f / static_cast<float>(ListBitmap->GetCount() * 8);
 	Unknown4F = 0.025f;
 	float* floatArr = loader::query_float_attribute(groupIndex, 0, 601);
 	table->PlungerPositionX = floatArr[0];
@@ -140,7 +143,7 @@ void TPlunger::BallFeedTimer(int timerId, void* caller)
 void TPlunger::PullbackTimer(int timerId, void* caller)
 {
 	auto plunger = static_cast<TPlunger*>(caller);
-	plunger->Boost += static_cast<float>(plunger->PullbackIncrement);
+	plunger->Boost += plunger->PullbackIncrement;
 	if (plunger->Boost <= static_cast<float>(plunger->MaxPullback))
 	{
 		plunger->PullbackTimer_ = timer::set(plunger->Unknown4F, plunger, PullbackTimer);
@@ -150,9 +153,10 @@ void TPlunger::PullbackTimer(int timerId, void* caller)
 		plunger->PullbackTimer_ = 0;
 		plunger->Boost = static_cast<float>(plunger->MaxPullback);
 	}
-	int index = static_cast<int>(floor(
+	int index = static_cast<int>(std::round(
 		static_cast<float>(plunger->ListBitmap->GetCount() - 1) *
 		(plunger->Boost / static_cast<float>(plunger->MaxPullback))));
+	index = std::max(0, std::min(index, plunger->ListBitmap->GetCount() - 1));
 	auto bmp = plunger->ListBitmap->Get(index);
 	auto zMap = plunger->ListZMap->Get(index);
 	render::sprite_set(

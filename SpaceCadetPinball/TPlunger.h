@@ -18,7 +18,7 @@ public:
 	int PullbackTimer_;
 	int BallFeedTimer_;
 	int MaxPullback;
-	int PullbackIncrement;
+	float PullbackIncrement;
 	float Unknown4F;
 	int SoundIndexP1;
 	int SoundIndexP2;
