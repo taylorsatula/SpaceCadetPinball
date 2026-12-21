@@ -53,6 +53,9 @@ static bool loop_stop = false;
 void run_loop(std::function<void()> fn)
 {
 #ifdef __EMSCRIPTEN__
+	// Passing fps=0 selects requestAnimationFrame scheduling instead of
+	// setTimeout. The callback is already paced by the display refresh, so the
+	// frame body must not sleep or poll a timer.
 	emscripten_set_main_loop_arg([](void *arg)
 								 {
 									 auto *fn_ptr = (std::function<void()> *)arg;
@@ -62,7 +65,7 @@ void run_loop(std::function<void()> fn)
 										 fn();
 									 }
 								 },
-								 (void *)&fn, 60, 1);
+								 (void *)&fn, 0, 1);
 #else
 	while (!loop_stop)
 	{
@@ -197,6 +200,27 @@ int winmain::WinMain(LPCSTR lpCmdLine)
 	double frameDuration = TargetFrameTime.count(), UpdateToFrameCounter = 0;
 	DurationMs sleepRemainder(0);
 	auto prevTime = frameStart;
+#ifdef __EMSCRIPTEN__
+	constexpr double timingToleranceMs = 0.5;
+	double pendingUpdateMs = 0;
+	double renderAccumulator = 0;
+	frameDuration = 0;
+#endif
+	auto update_game = [&](int deltaT) {
+		pb::frame(deltaT, false);
+		if (gfr_display.BmpBufPtr1)
+		{
+			auto deltaTPal = deltaT + 10;
+			auto fillChar = static_cast<uint8_t>(deltaTPal);
+			if (deltaTPal > 236)
+			{
+				fillChar = 1;
+			}
+			gdrv::fill_bitmap(&gfr_display, 1, 10, 300 - dtHistoryCounter, 0, fillChar);
+			--dtHistoryCounter;
+		}
+		updateCounter++;
+	};
 	run_loop([&]() {
 		if (DispFrameRate)
 		{
@@ -240,6 +264,7 @@ int winmain::WinMain(LPCSTR lpCmdLine)
 			{
 				dtHistoryCounter = 300;
 				gdrv::copy_bitmap(&render::vscreen, 300, 10, 0, 30, &gfr_display, 0, 0);
+				render::vscreen_modified(0, 30, 300, 10);
 				gdrv::fill_bitmap(&gfr_display, 300, 10, 0, 0, 0);
 			}
 		}
@@ -258,32 +283,76 @@ int winmain::WinMain(LPCSTR lpCmdLine)
 				pb::ballset(last_mouse_x - x, y - last_mouse_y);
 				SDL_WarpMouseInWindow(window, last_mouse_x, last_mouse_y);
 			}
+			bool renderFrame = false;
+#ifdef __EMSCRIPTEN__
+			auto now = Clock::now();
+			auto elapsed = DurationMs(now - frameStart).count();
+			frameStart = now;
+			auto renderStep = 1000.0 / options::Options.FramesPerSecond;
+			// A long gap means the tab was hidden or the browser was paused;
+			// resume from now instead of replaying the missing time.
+			if (elapsed > 250.0)
+			{
+				elapsed = 0.0;
+				frameDuration = 0.0;
+				pendingUpdateMs = 0.0;
+				renderAccumulator = renderStep;
+			}
+			else
+			{
+				elapsed = std::min(elapsed, 100.0);
+			}
+
+			if (!single_step)
+			{
+				frameDuration += elapsed;
+				// rAF callbacks jitter by a fraction of a millisecond; the
+				// tolerance keeps them from slipping below a whole interval.
+				while (frameDuration >= TargetFrameTime.count() - timingToleranceMs)
+				{
+					frameDuration -= TargetFrameTime.count();
+					pendingUpdateMs += TargetFrameTime.count();
+					auto deltaT = static_cast<int>(pendingUpdateMs);
+					pendingUpdateMs -= deltaT;
+					if (deltaT > 0)
+						update_game(deltaT);
+				}
+			}
+			else
+			{
+				frameDuration = 0.0;
+				pendingUpdateMs = 0.0;
+			}
+
+			renderAccumulator += elapsed;
+			if (renderAccumulator >= renderStep - timingToleranceMs)
+			{
+				renderAccumulator = std::min(std::max(renderAccumulator - renderStep, 0.0), renderStep);
+				renderFrame = true;
+			}
+#else
 			if (!single_step)
 			{
 				auto deltaT = static_cast<int>(frameDuration);
 				frameDuration -= deltaT;
-				pb::frame(deltaT);
-				if (gfr_display.BmpBufPtr1)
-				{
-					auto deltaTPal = deltaT + 10;
-					auto fillChar = static_cast<uint8_t>(deltaTPal);
-					if (deltaTPal > 236)
-					{
-						fillChar = 1;
-					}
-					gdrv::fill_bitmap(&gfr_display, 1, 10, 300 - dtHistoryCounter, 0, fillChar);
-					--dtHistoryCounter;
-				}
-				updateCounter++;
+				update_game(deltaT);
 			}
 
 			if (UpdateToFrameCounter >= UpdateToFrameRatio)
 			{
 				UpdateToFrameCounter -= UpdateToFrameRatio;
+				renderFrame = true;
+			}
+#endif
+
+			if (renderFrame)
+			{
 				ImGui_ImplSDL2_NewFrame();
 				ImGui::NewFrame();
 
 				RenderUi();
+
+				pb::render_frame();
 
 				SDL_RenderClear(renderer);
 				render::PresentVScreen();
@@ -302,6 +371,7 @@ int winmain::WinMain(LPCSTR lpCmdLine)
 				printf("SDL Error: %s\n", sdlError);
 			}
 
+#ifndef __EMSCRIPTEN__
 			auto updateEnd = Clock::now();
 			auto targetTimeDelta = TargetFrameTime - DurationMs(updateEnd - frameStart) - sleepRemainder;
 
@@ -323,6 +393,7 @@ int winmain::WinMain(LPCSTR lpCmdLine)
 			                         2 * TargetFrameTime.count());
 			frameStart = frameEnd;
 			UpdateToFrameCounter++;
+#endif
 		}
 	});
 
@@ -721,6 +792,10 @@ int winmain::event_handler(const SDL_Event *event)
 			break;
 		default:;
 		}
+		break;
+	case SDL_RENDER_DEVICE_RESET:
+	case SDL_RENDER_TARGETS_RESET:
+		render::invalidate_vscreen();
 		break;
 	default:;
 	}

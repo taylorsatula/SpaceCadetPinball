@@ -9,6 +9,7 @@ class TBall : public TPinballComponent
 {
 public :
 	TBall(TPinballTable* table);
+	void UpdateZ();
 	void Repaint();
 	void not_again(TEdgeSegment* edge);
 	bool already_hit(TEdgeSegment* edge);

@@ -25,6 +25,7 @@ struct render_sprite_type_struct
 	render_sprite_type_struct** SpriteArray;
 	int SpriteCount;
 	rectangle_type BoundingRect;
+	bool DirtyFlag;
 };
 
 
@@ -38,6 +39,9 @@ public:
 	static void uninit();
 	static void update();
 	static void sprite_modified(render_sprite_type_struct* sprite);
+	static void vscreen_modified(int x, int y, int width, int height);
+	static void vscreen_modified(const rectangle_type& rect);
+	static void invalidate_vscreen();
 	static render_sprite_type_struct* create_sprite(VisualTypes visualType, gdrv_bitmap8* bmp,
 	                                                zmap_header_type* zMap,
 	                                                int xPosition, int yPosition, rectangle_type* rect);
@@ -62,6 +66,11 @@ private:
 	static gdrv_bitmap8 ball_bitmap[20];
 	static zmap_header_type zscreen;
 	static SDL_Texture* vScreenTex;
+	static constexpr int MaxVScreenDirtyRects = 8;
+	static rectangle_type vscreen_dirty_rects[MaxVScreenDirtyRects];
+	static int vscreen_dirty_count;
+	static bool vscreen_full_dirty;
+	static bool balls_dirty;
 
 	static void repaint(struct render_sprite_type_struct* sprite);
 	static void paint_balls();

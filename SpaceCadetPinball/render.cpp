@@ -18,6 +18,10 @@ gdrv_bitmap8 render::vscreen, *render::background_bitmap, render::ball_bitmap[20
 zmap_header_type render::zscreen;
 SDL_Texture* render::vScreenTex = nullptr;
 SDL_Rect render::DestinationRect{};
+rectangle_type render::vscreen_dirty_rects[render::MaxVScreenDirtyRects]{};
+int render::vscreen_dirty_count = 0;
+bool render::vscreen_full_dirty = false;
+bool render::balls_dirty = false;
 
 void render::init(gdrv_bitmap8* bmp, float zMin, float zScaler, int width, int height)
 {
@@ -52,11 +56,14 @@ void render::init(gdrv_bitmap8* bmp, float zMin, float zScaler, int width, int h
 		(
 			winmain::Renderer,
 			SDL_PIXELFORMAT_ARGB8888,
-			SDL_TEXTUREACCESS_STREAMING,
+			SDL_TEXTUREACCESS_STATIC,
 			width, height
 		);
 		SDL_SetTextureBlendMode(vScreenTex, SDL_BLENDMODE_NONE);
 	}
+	vscreen_dirty_count = 0;
+	vscreen_full_dirty = true;
+	balls_dirty = false;
 	--memory::critical_allocation;
 }
 
@@ -76,11 +83,78 @@ void render::uninit()
 	many_sprites = 0;
 	many_dirty = 0;
 	many_balls = 0;
+	vscreen_dirty_count = 0;
+	vscreen_full_dirty = false;
+	balls_dirty = false;
 	SDL_DestroyTexture(vScreenTex);
+}
+
+void render::vscreen_modified(int x, int y, int width, int height)
+{
+	if (width <= 0 || height <= 0 || vscreen_full_dirty)
+		return;
+
+	rectangle_type rect{x, y, width, height};
+	rectangle_type clipped{};
+	if (!maths::rectangle_clip(&rect, &vscreen_rect, &clipped))
+		return;
+
+	if (clipped.XPosition == vscreen_rect.XPosition &&
+		clipped.YPosition == vscreen_rect.YPosition &&
+		clipped.Width == vscreen_rect.Width &&
+		clipped.Height == vscreen_rect.Height)
+	{
+		vscreen_full_dirty = true;
+		vscreen_dirty_count = 0;
+		return;
+	}
+
+	// Merge with any overlapping or nearby rect (4 px margin coalesces adjacent tiles).
+	constexpr int mergeMargin = 4;
+	for (int i = 0; i < vscreen_dirty_count; ++i)
+	{
+		auto& existing = vscreen_dirty_rects[i];
+		if (clipped.XPosition <= existing.XPosition + existing.Width + mergeMargin &&
+			clipped.XPosition + clipped.Width + mergeMargin >= existing.XPosition &&
+			clipped.YPosition <= existing.YPosition + existing.Height + mergeMargin &&
+			clipped.YPosition + clipped.Height + mergeMargin >= existing.YPosition)
+		{
+			maths::enclosing_box(&existing, &clipped, &existing);
+			return;
+		}
+	}
+
+	if (vscreen_dirty_count < MaxVScreenDirtyRects)
+	{
+		vscreen_dirty_rects[vscreen_dirty_count++] = clipped;
+	}
+	else
+	{
+		// Collapse into a single enclosing box to keep upload calls bounded.
+		auto merged = clipped;
+		for (int i = 0; i < vscreen_dirty_count; ++i)
+			maths::enclosing_box(&merged, &vscreen_dirty_rects[i], &merged);
+		vscreen_dirty_rects[0] = merged;
+		vscreen_dirty_count = 1;
+	}
+}
+
+void render::vscreen_modified(const rectangle_type& rect)
+{
+	vscreen_modified(rect.XPosition, rect.YPosition, rect.Width, rect.Height);
+}
+
+void render::invalidate_vscreen()
+{
+	vscreen_full_dirty = true;
+	vscreen_dirty_count = 0;
 }
 
 void render::update()
 {
+	if (many_dirty == 0 && !balls_dirty)
+		return;
+
 	unpaint_balls();
 
 	// Clip dirty sprites with vScreen, clear clipping (dirty) rectangles 
@@ -119,6 +193,7 @@ void render::update()
 				gdrv::copy_bitmap(&vscreen, width, height, xPos, yPos, background_bitmap, xPos, yPos);
 			else
 				gdrv::fill_bitmap(&vscreen, width, height, xPos, yPos, 0);
+			vscreen_modified(curSprite->DirtyRect);
 		}
 	}
 
@@ -128,7 +203,10 @@ void render::update()
 		auto sprite = dirty_list[index];
 		if (sprite->DirtyRect.Width > 0 && (sprite->VisualType == VisualTypes::None || sprite->VisualType ==
 			VisualTypes::Sprite))
+		{
 			repaint(sprite);
+			vscreen_modified(sprite->DirtyRect);
+		}
 	}
 
 	paint_balls();
@@ -137,18 +215,28 @@ void render::update()
 	for (int index = 0; index < many_dirty; ++index)
 	{
 		auto sprite = dirty_list[index];
+		sprite->DirtyFlag = false;
 		sprite->DirtyRectPrev = sprite->DirtyRect;
 		if (sprite->UnknownFlag != 0)
 			remove_sprite(sprite);
 	}
 
 	many_dirty = 0;
+	balls_dirty = false;
 }
 
 void render::sprite_modified(render_sprite_type_struct* sprite)
 {
-	if (sprite->VisualType != VisualTypes::Ball && many_dirty < 999)
+	if (sprite->VisualType == VisualTypes::Ball)
+	{
+		balls_dirty = true;
+		return;
+	}
+	if (!sprite->DirtyFlag && many_dirty < 999)
+	{
+		sprite->DirtyFlag = true;
 		dirty_list[many_dirty++] = sprite;
+	}
 }
 
 render_sprite_type_struct* render::create_sprite(VisualTypes visualType, gdrv_bitmap8* bmp, zmap_header_type* zMap,
@@ -162,6 +250,7 @@ render_sprite_type_struct* render::create_sprite(VisualTypes visualType, gdrv_bi
 	sprite->Bmp = bmp;
 	sprite->VisualType = visualType;
 	sprite->UnknownFlag = 0;
+	sprite->DirtyFlag = false;
 	sprite->SpriteArray = nullptr;
 	sprite->SpriteCount = 0;
 	sprite->DirtyRect = rectangle_type{};
@@ -199,6 +288,7 @@ render_sprite_type_struct* render::create_sprite(VisualTypes visualType, gdrv_bi
 	if (visualType == VisualTypes::Ball)
 	{
 		ball_list[many_balls++] = sprite;
+		balls_dirty = true;
 	}
 	else
 	{
@@ -247,6 +337,7 @@ void render::remove_ball(struct render_sprite_type_struct* ball)
 			++index;
 		}
 		many_balls--;
+		balls_dirty = true;
 		memory::free(ball);
 	}
 }
@@ -294,26 +385,35 @@ void render::ball_set(render_sprite_type_struct* sprite, gdrv_bitmap8* bmp, floa
 {
 	if (sprite)
 	{
-		sprite->Bmp = bmp;
+		int16_t newDepth;
+		if (depth >= zmin)
+		{
+			float depth2 = (depth - zmin) * zscaler;
+			if (depth2 <= zmax)
+				newDepth = static_cast<int16_t>(depth2);
+			else
+				newDepth = -1;
+		}
+		else
+		{
+			newDepth = 0;
+		}
+
+		bool changed = sprite->Bmp != bmp || sprite->Depth != newDepth;
 		if (bmp)
 		{
+			if (sprite->BmpRect.XPosition != xPos || sprite->BmpRect.YPosition != yPos ||
+				sprite->BmpRect.Width != bmp->Width || sprite->BmpRect.Height != bmp->Height)
+				changed = true;
 			sprite->BmpRect.XPosition = xPos;
 			sprite->BmpRect.YPosition = yPos;
 			sprite->BmpRect.Width = bmp->Width;
 			sprite->BmpRect.Height = bmp->Height;
 		}
-		if (depth >= zmin)
-		{
-			float depth2 = (depth - zmin) * zscaler;
-			if (depth2 <= zmax)
-				sprite->Depth = static_cast<short>(depth2);
-			else
-				sprite->Depth = -1;
-		}
-		else
-		{
-			sprite->Depth = 0;
-		}
+		sprite->Bmp = bmp;
+		sprite->Depth = newDepth;
+		if (changed)
+			balls_dirty = true;
 	}
 }
 
@@ -388,6 +488,7 @@ void render::paint_balls()
 				xPos - ball->BmpRect.XPosition,
 				yPos - ball->BmpRect.YPosition,
 				ball->Depth);
+			vscreen_modified(*dirty);
 		}
 		else
 		{
@@ -403,6 +504,7 @@ void render::unpaint_balls()
 	{
 		auto curBall = ball_list[index];
 		if (curBall->DirtyRect.Width > 0)
+		{
 			gdrv::copy_bitmap(
 				&vscreen,
 				curBall->DirtyRect.Width,
@@ -412,6 +514,8 @@ void render::unpaint_balls()
 				&ball_bitmap[index],
 				0,
 				0);
+			vscreen_modified(curBall->DirtyRect);
+		}
 
 		curBall->DirtyRectPrev = curBall->DirtyRect;
 	}
@@ -566,78 +670,95 @@ void render::SpriteViewer(bool* show)
 
 void render::BlitVScreen()
 {
-	int pitch = 0;
-	ColorRgba* lockedPixels;
-	SDL_LockTexture
-	(
-		vScreenTex,
-		nullptr,
-		reinterpret_cast<void**>(&lockedPixels),
-		&pitch
-	);
-	assertm(pitch == vscreen.Width * sizeof(ColorRgba), "Padding on vScreen texture");
-
-	if (offset_x == 0 && offset_y == 0)
+	if (vscreen_full_dirty)
 	{
-		// No offset - direct copy
-		std::memcpy(lockedPixels, vscreen.BmpBufPtr1, vscreen.Width * vscreen.Height * sizeof(ColorRgba));
-	}
-	else
-	{
-		// Copy offset table and fixed side bar
-		auto tableWidth = pb::MainTable->Width;
-		auto scoreWidth = vscreen.Width - pb::MainTable->Width;
-		auto tableStride = tableWidth * sizeof(ColorRgba);
-		auto scoreStride = scoreWidth * sizeof(ColorRgba);
-		auto srcScorePtr = &vscreen.BmpBufPtr1[tableWidth];
-
-		auto xSrc = 0, ySrc = 0, xDst = offset_x, yDst = offset_y, height = vscreen.Height;
-
-		// Negative dst == positive src offset
-		if (xDst < 0)
-		{
-			xSrc -= xDst;
-			xDst = 0;
-		}
-		if (yDst < 0)
-		{
-			ySrc -= yDst;
-			yDst = 0;
-		}
-
-		if (xSrc)
-		{
-			tableStride -= xSrc * sizeof(ColorRgba);
-		}
-		if (xDst)
-		{
-			tableStride -= xDst * sizeof(ColorRgba);
-			tableWidth -= xDst;
-			scoreWidth += xDst;
-		}
-		if (ySrc)
-			height -= ySrc;
-
-		auto srcBmpPtr = &vscreen.BmpBufPtr1[vscreen.Width * ySrc + xSrc];
-		auto dstPtr = &lockedPixels[vscreen.Width * yDst + xDst];
-		for (int y = height; y > 0; --y)
-		{
-			std::memcpy(dstPtr, srcBmpPtr, tableStride);
-			dstPtr += tableWidth;
-			std::memcpy(dstPtr, srcScorePtr, scoreStride);
-			dstPtr += scoreWidth;
-
-			srcBmpPtr += vscreen.Stride;
-			srcScorePtr += vscreen.Stride;
-		}
+		SDL_UpdateTexture(vScreenTex, nullptr, vscreen.BmpBufPtr1, vscreen.Stride * sizeof(ColorRgba));
+		vscreen_full_dirty = false;
+		vscreen_dirty_count = 0;
+		return;
 	}
 
-
-	SDL_UnlockTexture(vScreenTex);
+	for (int i = 0; i < vscreen_dirty_count; ++i)
+	{
+		const auto& r = vscreen_dirty_rects[i];
+		SDL_Rect sdlRect{r.XPosition, r.YPosition, r.Width, r.Height};
+		SDL_UpdateTexture(
+			vScreenTex,
+			&sdlRect,
+			&vscreen.BmpBufPtr1[r.YPosition * vscreen.Stride + r.XPosition],
+			vscreen.Stride * sizeof(ColorRgba));
+	}
+	vscreen_dirty_count = 0;
 }
 
 void render::PresentVScreen()
 {
 	BlitVScreen();
-	SDL_RenderCopy(winmain::Renderer, vScreenTex, nullptr, &DestinationRect);
+	if ((offset_x == 0 && offset_y == 0) || !pb::MainTable)
+	{
+		SDL_RenderCopy(winmain::Renderer, vScreenTex, nullptr, &DestinationRect);
+		return;
+	}
+
+	// Render the nudged playfield and unshifted sidebar directly on the GPU.
+	auto tableWidth = pb::MainTable->Width;
+	auto scoreWidth = vscreen.Width - tableWidth;
+	auto srcX = offset_x < 0 ? -offset_x : 0;
+	auto dstX = offset_x > 0 ? offset_x : 0;
+	auto srcY = offset_y < 0 ? -offset_y : 0;
+	auto dstY = offset_y > 0 ? offset_y : 0;
+	auto copyW = tableWidth - std::abs(offset_x);
+	auto copyH = vscreen.Height - std::abs(offset_y);
+
+	auto scaleX = static_cast<float>(DestinationRect.w) / vscreen.Width;
+	auto scaleY = static_cast<float>(DestinationRect.h) / vscreen.Height;
+
+#if SDL_VERSION_ATLEAST(2, 0, 10)
+	if (copyW > 0 && copyH > 0)
+	{
+		SDL_Rect tableSrc{srcX, srcY, copyW, copyH};
+		SDL_FRect tableDst{
+			DestinationRect.x + dstX * scaleX,
+			DestinationRect.y + dstY * scaleY,
+			copyW * scaleX,
+			copyH * scaleY
+		};
+		SDL_RenderCopyF(winmain::Renderer, vScreenTex, &tableSrc, &tableDst);
+	}
+	if (scoreWidth > 0)
+	{
+		SDL_Rect scoreSrc{tableWidth, 0, scoreWidth, vscreen.Height};
+		SDL_FRect scoreDst{
+			DestinationRect.x + tableWidth * scaleX,
+			static_cast<float>(DestinationRect.y),
+			scoreWidth * scaleX,
+			static_cast<float>(DestinationRect.h)
+		};
+		SDL_RenderCopyF(winmain::Renderer, vScreenTex, &scoreSrc, &scoreDst);
+	}
+#else
+	if (copyW > 0 && copyH > 0)
+	{
+		SDL_Rect tableSrc{srcX, srcY, copyW, copyH};
+		SDL_Rect tableDst{
+			DestinationRect.x + static_cast<int>(std::round(dstX * scaleX)),
+			DestinationRect.y + static_cast<int>(std::round(dstY * scaleY)),
+			static_cast<int>(std::round(copyW * scaleX)),
+			static_cast<int>(std::round(copyH * scaleY))
+		};
+		SDL_RenderCopy(winmain::Renderer, vScreenTex, &tableSrc, &tableDst);
+	}
+	if (scoreWidth > 0)
+	{
+		SDL_Rect scoreSrc{tableWidth, 0, scoreWidth, vscreen.Height};
+		auto scoreDstX = DestinationRect.x + static_cast<int>(std::round(tableWidth * scaleX));
+		SDL_Rect scoreDst{
+			scoreDstX,
+			DestinationRect.y,
+			DestinationRect.x + DestinationRect.w - scoreDstX,
+			DestinationRect.h
+		};
+		SDL_RenderCopy(winmain::Renderer, vScreenTex, &scoreSrc, &scoreDst);
+	}
+#endif
 }

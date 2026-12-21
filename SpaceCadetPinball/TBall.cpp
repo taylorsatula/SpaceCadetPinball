@@ -63,10 +63,8 @@ TBall::TBall(TPinballTable* table) : TPinballComponent(table, -1, false)
 	Position.Z = Offset;
 }
 
-void TBall::Repaint()
+void TBall::UpdateZ()
 {
-	int pos2D[2];
-
 	if (CollisionFlag)
 	{
 		Position.Z =
@@ -74,6 +72,13 @@ void TBall::Repaint()
 			CollisionOffset.Y * Position.Y +
 			Offset + CollisionOffset.Z;
 	}
+}
+
+void TBall::Repaint()
+{
+	int pos2D[2];
+
+	UpdateZ();
 
 	proj::xform_to_2d(&Position, pos2D);
 	auto zDepth = proj::z_distance(&Position);

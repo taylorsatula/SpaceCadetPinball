@@ -86,6 +86,7 @@ int pb::init()
 		backgroundBmp,
 		0,
 		0);
+	render::invalidate_vscreen();
 
 	loader::loadfrom(record_table);
 
@@ -214,7 +215,7 @@ void pb::ballset(int x, int y)
 	ball->Speed = maths::normalize_2d(&ball->Acceleration);
 }
 
-void pb::frame(int dtMilliSec)
+void pb::frame(int dtMilliSec, bool updateGraphics)
 {
 	
 	if (dtMilliSec > 100)
@@ -225,7 +226,7 @@ void pb::frame(int dtMilliSec)
 	if (!mode_countdown(dtMilliSec))
 	{
 		time_next = time_now + dtMicroSec;
-		timed_frame(time_now, dtMicroSec, true);
+		timed_frame(time_now, dtMicroSec, updateGraphics);
 		time_now = time_next;
 		time_ticks += dtMilliSec;
 		if (nudge::nudged_left || nudge::nudged_right || nudge::nudged_up)
@@ -240,8 +241,11 @@ void pb::frame(int dtMilliSec)
 			nudge::nudge_count = nudgeDec;
 		}
 		timer::check();
-		render::update();
-		score::update(MainTable->CurScoreStruct);
+		if (updateGraphics)
+		{
+			render::update();
+			score::update(MainTable->CurScoreStruct);
+		}
 		if (!MainTable->TiltLockFlag)
 		{
 			if (nudge::nudge_count > 0.5f)
@@ -252,6 +256,20 @@ void pb::frame(int dtMilliSec)
 				MainTable->tilt(time_now);
 		}
 	}
+}
+
+void pb::render_frame()
+{
+	if (!MainTable)
+		return;
+	for (int i = 0; i < MainTable->BallList->GetCount(); i++)
+	{
+		auto ball = MainTable->BallList->Get(i);
+		if (ball->ActiveFlag)
+			ball->Repaint();
+	}
+	render::update();
+	score::update(MainTable->CurScoreStruct);
 }
 
 void pb::timed_frame(float timeNow, float timeDelta, bool drawBalls)
@@ -306,6 +324,16 @@ void pb::timed_frame(float timeNow, float timeDelta, bool drawBalls)
 			auto ball = MainTable->BallList->Get(i);
 			if (ball->ActiveFlag)
 				ball->Repaint();
+		}
+	}
+	else
+	{
+		// Keep ball Z height synced with ramp/slope planes between render frames.
+		for (int i = 0; i < MainTable->BallList->GetCount(); i++)
+		{
+			auto ball = MainTable->BallList->Get(i);
+			if (ball->ActiveFlag)
+				ball->UpdateZ();
 		}
 	}
 }

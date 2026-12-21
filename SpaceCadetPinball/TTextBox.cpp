@@ -85,7 +85,8 @@ void TTextBox::Clear()
 			OffsetX,
 			OffsetY);
 	else
-		gdrv::fill_bitmap(&render::vscreen, Width, Height, OffsetX, OffsetY, 0);	
+		gdrv::fill_bitmap(&render::vscreen, Width, Height, OffsetX, OffsetY, 0);
+	render::vscreen_modified(OffsetX, OffsetY, Width, Height);
 	if (Timer)
 	{
 		if (Timer != -1)
@@ -160,6 +161,7 @@ void TTextBox::Draw()
 			OffsetY);
 	else
 		gdrv::fill_bitmap(&render::vscreen, Width, Height, OffsetX, OffsetY, 0);
+	render::vscreen_modified(OffsetX, OffsetY, Width, Height);
 
 	bool display = false;
 	while (Message1)
