@@ -4,6 +4,144 @@
 
 #include "imgui.h"
 
+#include <cstddef>
+
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+
+namespace
+{
+	SDL_Renderer* CurrentRenderer = nullptr;
+	SDL_Texture* FontTexture = nullptr;
+}
+
+namespace ImGuiSDL
+{
+	void Initialize(SDL_Renderer* renderer, int windowWidth, int windowHeight)
+	{
+		CurrentRenderer = renderer;
+
+		ImGuiIO& io = ImGui::GetIO();
+		io.DisplaySize.x = static_cast<float>(windowWidth);
+		io.DisplaySize.y = static_cast<float>(windowHeight);
+		io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+
+		ImGui::GetStyle().WindowRounding = 0.0f;
+		ImGui::GetStyle().AntiAliasedFill = false;
+		ImGui::GetStyle().AntiAliasedLines = false;
+		ImGui::GetStyle().ChildRounding = 0.0f;
+		ImGui::GetStyle().PopupRounding = 0.0f;
+		ImGui::GetStyle().FrameRounding = 0.0f;
+		ImGui::GetStyle().ScrollbarRounding = 0.0f;
+		ImGui::GetStyle().GrabRounding = 0.0f;
+		ImGui::GetStyle().TabRounding = 0.0f;
+
+		unsigned char* pixels;
+		int width, height;
+		io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+		FontTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, height);
+		SDL_UpdateTexture(FontTexture, nullptr, pixels, width * 4);
+		SDL_SetTextureBlendMode(FontTexture, SDL_BLENDMODE_BLEND);
+		io.Fonts->TexID = static_cast<ImTextureID>(FontTexture);
+	}
+
+	void Deinitialize()
+	{
+		if (FontTexture)
+		{
+			SDL_DestroyTexture(FontTexture);
+			FontTexture = nullptr;
+		}
+		ImGui::GetIO().Fonts->TexID = nullptr;
+		CurrentRenderer = nullptr;
+	}
+
+	void Render(ImDrawData* drawData)
+	{
+		if (!CurrentRenderer || !drawData)
+			return;
+
+		int fbWidth = static_cast<int>(drawData->DisplaySize.x * drawData->FramebufferScale.x);
+		int fbHeight = static_cast<int>(drawData->DisplaySize.y * drawData->FramebufferScale.y);
+		if (fbWidth <= 0 || fbHeight <= 0)
+			return;
+
+		SDL_BlendMode initialBlendMode;
+		SDL_GetRenderDrawBlendMode(CurrentRenderer, &initialBlendMode);
+		SDL_SetRenderDrawBlendMode(CurrentRenderer, SDL_BLENDMODE_BLEND);
+
+		Uint8 initialR, initialG, initialB, initialA;
+		SDL_GetRenderDrawColor(CurrentRenderer, &initialR, &initialG, &initialB, &initialA);
+
+		SDL_bool initialClipEnabled = SDL_RenderIsClipEnabled(CurrentRenderer);
+		SDL_Rect initialClipRect;
+		SDL_RenderGetClipRect(CurrentRenderer, &initialClipRect);
+
+		SDL_Texture* initialRenderTarget = SDL_GetRenderTarget(CurrentRenderer);
+
+		const ImVec2 clipOff = drawData->DisplayPos;
+		const ImVec2 clipScale = drawData->FramebufferScale;
+
+		for (int n = 0; n < drawData->CmdListsCount; n++)
+		{
+			const ImDrawList* commandList = drawData->CmdLists[n];
+			const ImDrawVert* vtxBuffer = commandList->VtxBuffer.Data;
+			const ImDrawIdx* idxBuffer = commandList->IdxBuffer.Data;
+
+			for (int cmd_i = 0; cmd_i < commandList->CmdBuffer.Size; cmd_i++)
+			{
+				const ImDrawCmd* drawCommand = &commandList->CmdBuffer[cmd_i];
+				if (drawCommand->UserCallback)
+				{
+					drawCommand->UserCallback(commandList, drawCommand);
+					continue;
+				}
+
+				float clipMinX = (drawCommand->ClipRect.x - clipOff.x) * clipScale.x;
+				float clipMinY = (drawCommand->ClipRect.y - clipOff.y) * clipScale.y;
+				float clipMaxX = (drawCommand->ClipRect.z - clipOff.x) * clipScale.x;
+				float clipMaxY = (drawCommand->ClipRect.w - clipOff.y) * clipScale.y;
+				if (clipMinX < 0.0f) clipMinX = 0.0f;
+				if (clipMinY < 0.0f) clipMinY = 0.0f;
+				if (clipMaxX > fbWidth) clipMaxX = static_cast<float>(fbWidth);
+				if (clipMaxY > fbHeight) clipMaxY = static_cast<float>(fbHeight);
+				if (clipMaxX <= clipMinX || clipMaxY <= clipMinY)
+					continue;
+
+				SDL_Rect clipRect = {
+					static_cast<int>(clipMinX),
+					static_cast<int>(clipMinY),
+					static_cast<int>(clipMaxX - clipMinX),
+					static_cast<int>(clipMaxY - clipMinY)
+				};
+				SDL_RenderSetClipRect(CurrentRenderer, &clipRect);
+
+				const ImDrawVert* vtx = vtxBuffer + drawCommand->VtxOffset;
+				SDL_Texture* texture = static_cast<SDL_Texture*>(drawCommand->TextureId);
+				SDL_RenderGeometryRaw(
+					CurrentRenderer,
+					texture,
+					reinterpret_cast<const float*>(reinterpret_cast<const char*>(vtx) + offsetof(ImDrawVert, pos)),
+					sizeof(ImDrawVert),
+					reinterpret_cast<const SDL_Color*>(reinterpret_cast<const char*>(vtx) + offsetof(ImDrawVert, col)),
+					sizeof(ImDrawVert),
+					reinterpret_cast<const float*>(reinterpret_cast<const char*>(vtx) + offsetof(ImDrawVert, uv)),
+					sizeof(ImDrawVert),
+					commandList->VtxBuffer.Size - drawCommand->VtxOffset,
+					idxBuffer + drawCommand->IdxOffset,
+					drawCommand->ElemCount,
+					sizeof(ImDrawIdx));
+			}
+		}
+
+		SDL_SetRenderTarget(CurrentRenderer, initialRenderTarget);
+		SDL_RenderSetClipRect(CurrentRenderer, initialClipEnabled ? &initialClipRect : nullptr);
+		SDL_SetRenderDrawColor(CurrentRenderer, initialR, initialG, initialB, initialA);
+		SDL_SetRenderDrawBlendMode(CurrentRenderer, initialBlendMode);
+	}
+}
+
+#else
+
 #include <map>
 #include <list>
 #include <cmath>
@@ -710,3 +848,5 @@ namespace ImGuiSDL
 		SDL_SetRenderDrawBlendMode(CurrentDevice->Renderer, blendMode);
 	}
 }
+
+#endif // SDL_VERSION_ATLEAST(2, 0, 18)
