@@ -44,6 +44,27 @@ make -j4
 
 Outputs are written to `bin/SpaceCadetPinball.{html,js,wasm,data}`.
 
+## Play Locally as a Desktop App
+
+`scripts/play-local.sh` serves the build over a loopback HTTP server and opens it in a chromeless Chromium app window, with no address bar, tab strip, or bookmark bar:
+
+```sh
+./scripts/play-local.sh
+```
+
+The server starts on `127.0.0.1:8766` only if nothing is already listening there, and stays up after the window closes. Options: `--port N`, `--size WxH`, `--browser /path/to/chrome`, `--no-open` (print the URL and exit).
+
+The launcher needs a Chromium-family browser: a system `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, `brave-browser`, or `microsoft-edge`, or the Chrome for Testing copy Playwright keeps under `~/.cache/ms-playwright`. Without one it falls back to `xdg-open`, which opens a normal browser window.
+
+To add an application-menu entry that can be pinned to a dock:
+
+```sh
+./scripts/install-desktop-entry.sh            # writes ~/.local/share/applications/spacecadet-pinball.desktop
+./scripts/install-desktop-entry.sh --uninstall
+```
+
+The entry points at this checkout, so run the installer again after moving or cloning it elsewhere. Pin it by running the entry once, then right-clicking its dock icon.
+
 ---
 
 ## Original Upstream README
