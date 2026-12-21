@@ -5,6 +5,10 @@
 #include "pb.h"
 #include "pinball.h"
 
+#ifdef __EMSCRIPTEN__
+#include <unistd.h>
+#endif
+
 #ifndef TSF_RENDER_EFFECTSAMPLEBLOCK
 #define TSF_RENDER_EFFECTSAMPLEBLOCK 64
 #endif
@@ -13,9 +17,35 @@ midi_song midi::currentMidi = {false};
 
 #ifdef MUSIC_TSF
 tml_message* midi::currentMessage = nullptr;
+static tml_message* currentLoopStart = nullptr;
 static float midiTime = 0.0f;
 static float sampPerSec = 1000.0 / 22050.0;
 static tsf* tsfSynth = nullptr;
+
+#ifndef __EMSCRIPTEN__
+extern unsigned char gm_sf2[];
+extern unsigned int gm_sf2_len;
+#endif
+
+static void init_tsf_synth()
+{
+	if (!tsfSynth)
+	{
+#ifdef __EMSCRIPTEN__
+		tsfSynth = tsf_load_filename("/gm.sf2");
+		if (tsfSynth)
+			unlink("/gm.sf2");
+#else
+		tsfSynth = tsf_load_memory(gm_sf2, static_cast<int>(gm_sf2_len));
+#endif
+		int sampleRate = 0;
+		if (tsfSynth && Mix_QuerySpec(&sampleRate, nullptr, nullptr) && sampleRate > 0)
+		{
+			tsf_set_output(tsfSynth, TSF_STEREO_INTERLEAVED, sampleRate, 0.0f);
+			sampPerSec = 1000.0f / static_cast<float>(sampleRate);
+		}
+	}
+}
 
 void midi::sdl_audio_callback(void* data, Uint8 *stream, int len)
 {
@@ -24,39 +54,45 @@ void midi::sdl_audio_callback(void* data, Uint8 *stream, int len)
 	if (tsfSynth == nullptr) {
 		return;
 	}
+	if (currentMessage == nullptr && tsf_active_voice_count(tsfSynth) == 0) {
+		return;
+	}
 
 	int SampleBlock, SampleCount = (len / (2 * sizeof(short)));
 	for (SampleBlock = TSF_RENDER_EFFECTSAMPLEBLOCK; SampleCount; SampleCount -= SampleBlock, stream += (SampleBlock * (2 * sizeof(short))))
 	{
 		if (SampleBlock > SampleCount) SampleBlock = SampleCount;
 
-		for (midiTime += SampleBlock * sampPerSec; midi::currentMessage && midiTime >= midi::currentMessage->time; )
+		if (midi::currentMessage != nullptr)
 		{
-			switch (midi::currentMessage->type)
+			for (midiTime += SampleBlock * sampPerSec; midi::currentMessage && midiTime >= midi::currentMessage->time; )
 			{
-				case TML_PROGRAM_CHANGE:
-					tsf_channel_set_presetnumber(tsfSynth, midi::currentMessage->channel, midi::currentMessage->program, (midi::currentMessage->channel == 9));
-					tsf_channel_midi_control(tsfSynth, midi::currentMessage->channel, TML_ALL_NOTES_OFF, 0);
-					break;
-				case TML_NOTE_ON:
-					tsf_channel_note_on(tsfSynth, midi::currentMessage->channel, midi::currentMessage->key, midi::currentMessage->velocity / 127.0f);
-					break;
-				case TML_NOTE_OFF:
-					tsf_channel_note_off(tsfSynth, midi::currentMessage->channel, midi::currentMessage->key);
-					break;
-				case TML_PITCH_BEND:
-					tsf_channel_set_pitchwheel(tsfSynth, midi::currentMessage->channel, midi::currentMessage->pitch_bend);
-					break;
-				case TML_CONTROL_CHANGE:
-					tsf_channel_midi_control(tsfSynth, midi::currentMessage->channel, midi::currentMessage->control, midi::currentMessage->control_value);
-					break;
-			}
+				switch (midi::currentMessage->type)
+				{
+					case TML_PROGRAM_CHANGE:
+						tsf_channel_set_presetnumber(tsfSynth, midi::currentMessage->channel, midi::currentMessage->program, (midi::currentMessage->channel == 9));
+						tsf_channel_midi_control(tsfSynth, midi::currentMessage->channel, TML_ALL_NOTES_OFF, 0);
+						break;
+					case TML_NOTE_ON:
+						tsf_channel_note_on(tsfSynth, midi::currentMessage->channel, midi::currentMessage->key, midi::currentMessage->velocity / 127.0f);
+						break;
+					case TML_NOTE_OFF:
+						tsf_channel_note_off(tsfSynth, midi::currentMessage->channel, midi::currentMessage->key);
+						break;
+					case TML_PITCH_BEND:
+						tsf_channel_set_pitchwheel(tsfSynth, midi::currentMessage->channel, midi::currentMessage->pitch_bend);
+						break;
+					case TML_CONTROL_CHANGE:
+						tsf_channel_midi_control(tsfSynth, midi::currentMessage->channel, midi::currentMessage->control, midi::currentMessage->control_value);
+						break;
+				}
 
-			if (midi::currentMessage->next == nullptr) {
-				midiTime = 0.0f;
-				midi::currentMessage = midi::currentMidi.start;
-			} else {
-				midi::currentMessage = midi::currentMessage->next;
+				if (midi::currentMessage->next == nullptr) {
+					midiTime = 0.0f;
+					midi::currentMessage = currentLoopStart;
+				} else {
+					midi::currentMessage = midi::currentMessage->next;
+				}
 			}
 		}
 
@@ -103,9 +139,13 @@ int midi::play_pb_theme(int flag)
 #elif defined(MUSIC_TSF)
 	int result = 0;
 	if (currentMidi.valid) {
+		SDL_LockAudio();
+		if (tsfSynth)
+			tsf_reset(tsfSynth);
+		currentLoopStart = currentMidi.start;
 		currentMessage = currentMidi.start;
 		midiTime = 0.0f;
-		// Mix_HookMusic(midi::sdl_audio_callback, nullptr);
+		SDL_UnlockAudio();
 		result = 1;
 	}
 
@@ -124,15 +164,19 @@ int midi::music_stop()
 
 #ifdef MUSIC_SDL
 	return Mix_HaltMusic();
+#elif defined(MUSIC_TSF)
+	SDL_LockAudio();
+	if (tsfSynth)
+		tsf_reset(tsfSynth);
+	currentMessage = nullptr;
+	currentLoopStart = nullptr;
+	midiTime = 0.0f;
+	SDL_UnlockAudio();
+	return 0;
 #else
 	return 0;
 #endif
 }
-
-#ifdef MUSIC_TSF
-extern unsigned char gm_sf2[];
-extern unsigned int gm_sf2_len;
-#endif
 
 int midi::music_init()
 {
@@ -156,15 +200,11 @@ int midi::music_init()
 	return currentMidi.valid;
 #elif defined(MUSIC_TSF)
 	currentMessage = nullptr;
+	currentLoopStart = nullptr;
 	currentMidi = {false};
-	
-	tsfSynth = tsf_load_memory(gm_sf2, (int)gm_sf2_len);
 
-	int sampleRate;
-	if (Mix_QuerySpec(&sampleRate, nullptr, nullptr)) {
-		tsf_set_output(tsfSynth, TSF_STEREO_INTERLEAVED, sampleRate, 0.0f);
-		sampPerSec = 1000.0f / float(sampleRate);
-	}
+	init_tsf_synth();
+	Mix_HookMusic(midi::sdl_audio_callback, nullptr);
 
 	auto fileName = std::string(pinball::get_rc_string(156, 0));
 	std::transform(fileName.begin(), fileName.end(), fileName.begin(), [](unsigned char c) { return std::toupper(c); });
@@ -175,7 +215,6 @@ int midi::music_init()
 		currentMidi = {true, midi};
 	}
 
-	Mix_HookMusic(midi::sdl_audio_callback, nullptr);
 	return currentMidi.valid;
 #else
 	return 1;
@@ -192,6 +231,26 @@ void midi::music_shutdown()
 
 #ifdef MUSIC_SDL
 	Mix_FreeMusic(currentMidi.handle);
+#elif defined(MUSIC_TSF)
+	Mix_HookMusic(nullptr, nullptr);
+	SDL_LockAudio();
+	currentMessage = nullptr;
+	currentLoopStart = nullptr;
+	midiTime = 0.0f;
+	if (currentMidi.valid && currentMidi.start) {
+		tml_free(currentMidi.start);
+		currentMidi = {false, nullptr};
+	}
+#ifndef __EMSCRIPTEN__
+	if (tsfSynth) {
+		tsf_close(tsfSynth);
+		tsfSynth = nullptr;
+	}
+#else
+	if (tsfSynth)
+		tsf_reset(tsfSynth);
+#endif
+	SDL_UnlockAudio();
 #endif
 }
 
@@ -205,6 +264,13 @@ int midi::music_init_ft()
 	active_track = {false};
 	//TrackList = new objlist_class<midi_song>(0, 1);
 	TrackList.clear();
+
+#ifdef MUSIC_TSF
+	currentMessage = nullptr;
+	currentLoopStart = nullptr;
+	init_tsf_synth();
+	Mix_HookMusic(midi::sdl_audio_callback, nullptr);
+#endif
 
 	track1 = load_track("taba1");
 	track2 = load_track("taba2");
@@ -230,18 +296,29 @@ void midi::music_shutdown_ft()
 
 	active_track = {false};
 #elif defined(MUSIC_TSF)
-	if (active_track.valid) {
-		tsf_note_off_all(tsfSynth);
-		active_track = {false, nullptr};
-		currentMessage = nullptr;
-		midiTime = 0.0f;
+	Mix_HookMusic(nullptr, nullptr);
+	SDL_LockAudio();
+	if (tsfSynth) {
+		tsf_reset(tsfSynth);
 	}
+	active_track = {false, nullptr};
+	currentMessage = nullptr;
+	currentLoopStart = nullptr;
+	midiTime = 0.0f;
 
 	for (auto& track : TrackList) {
-		//if (track.valid) tml_free(track.handle);
+		if (track.valid && track.start)
+			tml_free(track.start);
 	}
-
 	TrackList.clear();
+
+#ifndef __EMSCRIPTEN__
+	if (tsfSynth) {
+		tsf_close(tsfSynth);
+		tsfSynth = nullptr;
+	}
+#endif
+	SDL_UnlockAudio();
 #endif
 }
 
@@ -315,7 +392,14 @@ int midi::play_ft(midi_song* midi)
 		result = 1;
 	}
 #elif defined(MUSIC_TSF)
+	SDL_LockAudio();
+	if (tsfSynth)
+		tsf_reset(tsfSynth);
 	active_track = *midi;
+	currentLoopStart = midi->start;
+	currentMessage = midi->start;
+	midiTime = 0.0f;
+	SDL_UnlockAudio();
 	result = 1;
 #endif
 
@@ -333,11 +417,14 @@ int midi::stop_ft()
 	active_track.valid = false;
 	active_track.handle = nullptr;
 #elif defined(MUSIC_TSF)
-	// Mix_HookMusic(nullptr, nullptr);
-	tsf_note_off_all(tsfSynth);
+	SDL_LockAudio();
+	if (tsfSynth)
+		tsf_reset(tsfSynth);
 	active_track = {false, nullptr};
 	currentMessage = nullptr;
+	currentLoopStart = nullptr;
 	midiTime = 0.0f;
+	SDL_UnlockAudio();
 #endif
 
 	return returnCode;

@@ -170,7 +170,7 @@ set(SOURCE_FILES
         SpaceCadetPinball/imgui_draw.cpp
         SpaceCadetPinball/imgui_widgets.cpp
         SpaceCadetPinball/imgui_tables.cpp
-        SpaceCadetPinball/imgui_demo.cpp
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:>>:SpaceCadetPinball/imgui_demo.cpp>
         SpaceCadetPinball/imgui_impl_sdl.cpp
         SpaceCadetPinball/imgui_impl_sdl.h
         SpaceCadetPinball/imstb_textedit.h
@@ -179,8 +179,11 @@ set(SOURCE_FILES
         )
 
 if (MUSIC_TSF)
+        if (NOT ${CMAKE_SYSTEM_NAME} MATCHES "Emscripten")
+                set(SOURCE_FILES ${SOURCE_FILES}
+                        SpaceCadetPinball/gm_sf2.cpp)
+        endif()
         set(SOURCE_FILES ${SOURCE_FILES}
-                SpaceCadetPinball/gm_sf2.cpp
                 SpaceCadetPinball/tsf.cpp
                 SpaceCadetPinball/tml.h
                 SpaceCadetPinball/tsf.h)
@@ -216,11 +219,43 @@ endif()
 target_link_libraries(SpaceCadetPinball ${SDL2_LIBRARY} ${SDL2_MIXER_LIBRARY})
 
 if(${CMAKE_SYSTEM_NAME} MATCHES "Emscripten")
-        target_link_libraries(SpaceCadetPinball idbfs.js)
-        set_target_properties(SpaceCadetPinball PROPERTIES LINK_FLAGS
-        "-s ALLOW_MEMORY_GROWTH=1 -s FORCE_FILESYSTEM=1 -s DEMANGLE_SUPPORT=1 \
-        --shell-file ${CMAKE_CURRENT_SOURCE_DIR}/SpaceCadetPinball/emscripten_shell.html \
-        --preload-file ${CMAKE_CURRENT_SOURCE_DIR}/game_resources@game_resources --bind")
+        set(EMSCRIPTEN_LINK_FLAGS
+                "-s ALLOW_MEMORY_GROWTH=1 -s FORCE_FILESYSTEM=1 \
+                --shell-file ${CMAKE_CURRENT_SOURCE_DIR}/SpaceCadetPinball/emscripten_shell.html \
+                --preload-file ${CMAKE_CURRENT_SOURCE_DIR}/game_resources@game_resources \
+                --exclude-file */README.txt \
+                --exclude-file */table.bmp --exclude-file */TABLE.BMP \
+                --exclude-file */PINBALL2.MID --exclude-file */pinball2.mid \
+                --exclude-file */FONT.DAT --exclude-file */font.dat \
+                --exclude-file */wavemix.inf --exclude-file */WAVEMIX.INF")
+        if (MUSIC_TSF)
+                find_package(Python3 COMPONENTS Interpreter QUIET)
+                if (Python3_Interpreter_FOUND)
+                        file(GLOB_RECURSE GAME_MUSIC_FILES CONFIGURE_DEPENDS
+                                "${CMAKE_CURRENT_SOURCE_DIR}/game_resources/*.[mM][iI][dD]"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/game_resources/*.[mM][dD][sS]")
+                        set(SF2_PRELOAD_PATH "${CMAKE_CURRENT_BINARY_DIR}/gm.sf2")
+                        add_custom_command(
+                                OUTPUT "${SF2_PRELOAD_PATH}"
+                                COMMAND "${Python3_EXECUTABLE}"
+                                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/trim_sf2.py"
+                                        "${CMAKE_CURRENT_SOURCE_DIR}/SpaceCadetPinball/gm.sf2"
+                                        "${SF2_PRELOAD_PATH}"
+                                        "${CMAKE_CURRENT_SOURCE_DIR}/game_resources"
+                                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SpaceCadetPinball/gm.sf2"
+                                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/trim_sf2.py"
+                                        ${GAME_MUSIC_FILES}
+                                COMMENT "Trimming gm.sf2 to presets used by game_resources"
+                        )
+                        add_custom_target(trim_soundfont DEPENDS "${SF2_PRELOAD_PATH}")
+                        add_dependencies(SpaceCadetPinball trim_soundfont)
+                        set_property(TARGET SpaceCadetPinball APPEND PROPERTY LINK_DEPENDS "${SF2_PRELOAD_PATH}")
+                else()
+                        set(SF2_PRELOAD_PATH "${CMAKE_CURRENT_SOURCE_DIR}/SpaceCadetPinball/gm.sf2")
+                endif()
+                set(EMSCRIPTEN_LINK_FLAGS "${EMSCRIPTEN_LINK_FLAGS} --preload-file ${SF2_PRELOAD_PATH}@gm.sf2")
+        endif()
+        set_target_properties(SpaceCadetPinball PROPERTIES LINK_FLAGS "${EMSCRIPTEN_LINK_FLAGS}")
 endif()
 
 # On Windows, copy DLL to output
